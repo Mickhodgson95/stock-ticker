@@ -48,12 +48,24 @@ chatToggle?.addEventListener('click', async () => {
 
 function render(){if(!room)return;const s=room.state;if(chatToggle)chatToggle.hidden=s.status!=='playing'||!s.players?.[uid];el('room-code').textContent=code;el('player-list').replaceChildren(...Object.entries(room.members||{}).map(([id,p])=>{const n=document.createElement('div');n.textContent=p.name+(id===room.host?' (Host)':'');return n}));el('start-game').hidden=room.host!==uid;el('start-game').disabled=busy||!connected||Object.keys(room.members||{}).length<2;
 if(s.status!=='playing'){el('lobby').hidden=false;return}if(!s.players?.[uid]){message('Game already started without you.');return}
-dialog.close();el('multi-bar').hidden=false;el('multi-players').replaceChildren(...s.order.map(id=>{const p=s.players[id],n=document.createElement('div');n.className='player-card'+(id===s.turn?' current':'');const name=document.createElement('b');name.textContent=room.members[id]?.name||'Player';const worth=document.createElement('span');worth.textContent=money(p.cash+p.shares.reduce((sum,v,i)=>sum+v*s.prices[i]/100,0));n.append(name,worth);return n}));
+dialog.close();el('multi-bar').hidden=false;el('multi-players').replaceChildren(...s.order.map(id=>{const p=s.players[id],n=document.createElement('div');n.dataset.player=id;n.className='player-card'+(id===s.turn?' current':'');const name=document.createElement('b');name.textContent=room.members[id]?.name||'Player';const worth=document.createElement('span');worth.textContent=money(p.cash+p.shares.reduce((sum,v,i)=>sum+v*s.prices[i]/100,0));n.append(name,worth);return n}));
 const restarted=!first&&s.restartVersion!==lastRestart;
 lastRestart=s.restartVersion;
 const changed=JSON.stringify(g.dice)!==JSON.stringify(s.dice||null);g={s:[...s.players[uid].shares],p:[...s.prices],c:s.players[uid].cash,dice:s.dice||null,lastBuy:s.players[uid].lastBuy||{}};if(restarted){mode='trade';resetTradeSelection();el('roll').parentElement.classList.remove('rolling')}
-else if(mode!=='buy'&&f!==null)q=Math.min(q,g.s[f]);extra=0;refresh();if(changed&&!first&&s.dice){const a=el('roll').parentElement;a.classList.add('rolling');setTimeout(()=>a.classList.remove('rolling'),500)}first=false;el('roll').disabled=!active()||s.phase!=='roll';el('reset').disabled=!canRestart();const execute=document.querySelector('[data-act="execute"]');if(execute&&!canTrade())execute.disabled=true;message(!connected?'Disconnected — reconnecting…':opening(s)?(s.turn===uid?'Opening purchases — everyone can buy; roll when everyone is ready':'Opening purchases — buy your initial shares'):s.turn===uid?(s.phase==='roll'?'Your turn — buy, sell or trade, then roll':'Passing turn…'):(room.members[s.turn]?.name||'Player')+"'s turn");if(s.phase==='trade')queueMicrotask(finishLegacy);}
-async function attach(c){code=c;history.replaceState(null,'',location.pathname+'?multi=room&code='+encodeURIComponent(c));if(unsub)unsub();el('entry').hidden=true;el('lobby').hidden=false;let saved=false;unsub=onValue(roomRef(),snap=>{room=snap.val();if(!room){message('Room not found');return}render();if(!saved){saved=true;rememberGame(uid,c).catch(e=>message('Game opened. My Games sync failed: '+e.message))}},e=>message('Unable to open room: '+e.message))}
+else if(mode!=='buy'&&f!==null)q=Math.min(q,g.s[f]);extra=0;refresh();if(changed&&!first&&s.dice){const a=el('roll').parentElement;a.classList.add('rolling');setTimeout(()=>a.classList.remove('rolling'),500)}first=false;renderVotes(s);if(restarted)hideShares();else if(!peek.hidden)showShares();const execute=document.querySelector('[data-act="execute"]');if(execute&&!canTrade())execute.disabled=true;message(!connected?'Disconnected — reconnecting…':opening(s)?(s.turn===uid?'Opening purchases — everyone can buy; roll when everyone is ready':'Opening purchases — buy your initial shares'):s.turn===uid?(s.phase==='roll'?'Your turn — buy, sell or trade, then roll':'Passing turn…'):(room.members[s.turn]?.name||'Player')+"'s turn");if(s.phase==='trade')queueMicrotask(finishLegacy);}
+async function attach(c){code=c;history.replaceState(null,'',location.pathname+'?multi=room&code='+encodeURIComponent(c));if(unsub)unsub();el('entry').hidden=true;el('lobby').hidden=false;let saved=false;unsub=onValue(roomRef(),snap=>{
+  const previous = room;
+  room = snap.val();
+  if(!room){message('Room not found');return}
+  // Votes belong to the room, but do not change the board or the trade being edited.
+  if (room.state.status === 'playing' && room.state.players?.[uid] &&
+      previous?.state.version === room.state.version && !first) {
+    renderVotes(room.state);
+    if (!peek.hidden) showShares();
+    return;
+  }
+  render();
+  if(!saved){saved=true;rememberGame(uid,c).catch(e=>message('Game opened. My Games sync failed: '+e.message))}},e=>message('Unable to open room: '+e.message))}
 async function connect(){
   const account = await requireAccount(name => {username = name});
   if (!account) return false;
@@ -71,6 +83,7 @@ function initialState(state, order) {
   return {
     ...state,
     status: 'playing',
+    setup: true,
     order,
     turn: order[0],
     phase: 'roll',
@@ -80,13 +93,147 @@ function initialState(state, order) {
   };
 }
 
-window.restartOnlineGame=()=>{
-  if(!canRestart()||!confirm('Are you sure? Restart this game for everyone? Cash, shares and prices will reset.'))return;
-  act(()=>mutate(state=>{
-    if(state.status!=='playing'||!state.players[uid])return;
-    return {...initialState(state,state.order),restartVersion:state.version+1};
-  }));
+const voteDialog = el('game-vote');
+const readyButton = el('game-ready');
+const peek = el('share-peek');
+const roundOf = state => state.restartVersion ?? 0;
+const needsSetup = state => state.setup && opening(state);
+const consent = id => room.consent?.[id];
+const isReady = id => consent(id)?.ready === roundOf(room.state);
+const canRoll = state => !needsSetup(state) || state.order.every(isReady);
+const currentRequest = () => room.restartRequest?.round === roundOf(room.state) ? room.restartRequest : null;
+const approved = (request,id) => request.by === id || consent(id)?.approval === request.id;
+const shareVote = id => {
+  const share = consent(id)?.share;
+  return share?.round === roundOf(room.state) ? share.yes : undefined;
 };
+let finalizing = false;
+let voting = false;
+async function submitVote(write) {
+  if (voting || !connected || busy) return;
+  voting = true;
+  renderVotes(room.state);
+  try {
+    await write();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    voting = false;
+    renderVotes(room.state);
+  }
+}
+
+async function finishRestart(request) {
+  if (finalizing || !connected) return;
+  finalizing = true;
+  try {
+    await runTransaction(stateRef(), state => {
+      if (!state || roundOf(state) !== request.round || currentRequest()?.id !== request.id) return;
+      const version = state.version + 1;
+      return {...initialState(state,state.order), version, restartVersion:version, restartId:request.id};
+    }, {applyLocally:false});
+  } catch (error) {
+    if (currentRequest()?.id === request.id) message(error.message);
+  } finally {
+    finalizing = false;
+  }
+}
+
+function voteRef(field) {
+  return ref(db,'rooms/'+code+'/consent/'+uid+'/'+field);
+}
+const requestRef = () => ref(db,'rooms/'+code+'/restartRequest');
+window.restartOnlineGame = () => {
+  if (!canRestart() || currentRequest()) return;
+  const round = roundOf(room.state);
+  const id = randomCode()+randomCode();
+  submitVote(()=>runTransaction(requestRef(), previous =>
+    previous?.round === round ? undefined : {by:uid,round,id}, {applyLocally:false}));
+};
+
+readyButton.onclick = () => {
+  const round = roundOf(room.state);
+  submitVote(()=>set(voteRef('ready'),round));
+};
+
+function renderVotes(state) {
+  const request = currentRequest();
+  const waiting = request && approved(request,uid);
+  const askShare = state.setup && shareVote(uid) === undefined;
+  const locked = voting || busy || !connected;
+  el('roll').disabled = !active() || state.phase !== 'roll' || !canRoll(state);
+  readyButton.hidden = !needsSetup(state) || canRoll(state);
+  readyButton.disabled = locked || isReady(uid) || askShare;
+  readyButton.textContent = (isReady(uid) ? 'Ready ✓' : 'Ready') +
+    ' ('+state.order.filter(isReady).length+'/'+state.order.length+')';
+  el('reset').disabled = locked || !canRestart() || !!request;
+  if (!request && !askShare) {
+    voteDialog.close();
+    return;
+  }
+  const accept = el('vote-accept');
+  const decline = el('vote-decline');
+  el('vote-question').textContent = request
+    ? (waiting ? 'Waiting for other players…' : 'Start new game?')
+    : "View other players' shares?";
+  accept.hidden = !!waiting;
+  accept.textContent = request ? 'Confirm' : 'Yes';
+  decline.textContent = request ? 'Cancel' : 'No';
+  accept.disabled = decline.disabled = locked;
+  const round = roundOf(state);
+  const respond = yes => submitVote(() => {
+    if (!request) return set(voteRef('share'),{round,yes});
+    if (yes) return set(voteRef('approval'),request.id);
+    return runTransaction(requestRef(), pending =>
+      pending?.id === request.id ? null : undefined, {applyLocally:false});
+  });
+  accept.onclick = () => respond(true);
+  decline.onclick = () => respond(false);
+  voteDialog.oncancel = event => {
+    event.preventDefault();
+    if (!locked) respond(false);
+  };
+  if (!voteDialog.open) {
+    hideShares();
+    voteDialog.showModal();
+  }
+  if (request && state.order.every(id=>approved(request,id))) finishRestart(request);
+}
+
+let heldPlayer;
+let holdTimer;
+function hideShares() {
+  clearTimeout(holdTimer);
+  heldPlayer = null;
+  peek.hidden = true;
+}
+function sharingAllowed() {
+  return room.state.setup && room.state.order.every(id=>shareVote(id)===true);
+}
+function showShares() {
+  if (!heldPlayer || !sharingAllowed()) return hideShares();
+  const shares = room.state.players[heldPlayer].shares;
+  peek.replaceChildren(...names.map((name,index)=>{
+    const cell = document.createElement('div');
+    const title = document.createElement('b');
+    title.style.background = colors[index];
+    title.textContent = name;
+    cell.append(title,document.createTextNode(formatTradeAmount(shares[index])));
+    return cell;
+  }));
+  peek.hidden = false;
+}
+el('multi-players').addEventListener('pointerdown',event=>{
+  const card = event.target.closest('.player-card');
+  if (!card || !event.isPrimary || event.button !== 0 || !sharingAllowed()) return;
+  hideShares();
+  heldPlayer = card.dataset.player;
+  holdTimer = setTimeout(showShares,300);
+});
+for (const event of ['pointerup','pointercancel','blur','pagehide']) {
+  window.addEventListener(event,hideShares);
+}
+document.addEventListener('visibilitychange',hideShares);
 el('start-game').onclick=()=>act(()=>mutate(s=>{if(s.status!=='lobby'||room.host!==uid)return;const order=Object.keys(room.members).sort((a,b)=>room.members[a].joined-room.members[b].joined||a.localeCompare(b));if(order.length<2)return;return initialState(s,order)}));
 el('room-copy').onclick=async()=>{const url=location.origin+location.pathname+'?multi=join&code='+code;try{await navigator.clipboard.writeText(url);el('room-copy').textContent='Copied!'}catch{prompt('Copy invitation link',url)}};
 el('room-share').onclick=async()=>{const url=location.origin+location.pathname+'?multi=join&code='+code;try{if(navigator.share)await navigator.share({title:'Stock Ticker game',text:'Join my game: '+code,url});else el('room-copy').click()}catch{}};
@@ -104,7 +251,7 @@ if(!Number.isFinite(balance)||balance<0||m==='trade'&&n<=0)return;if(m!=='buy'){
   p.lastBuy??={};
   p.lastBuy[to]=s.prices[to];
 }p.cash=balance;return s});if(mode===m&&f===from&&t===to)resetTradeSelection()})};
-window.multiRoll=()=>{if(!active()||room.state.phase!=='roll')return;const dice=randomRoll();act(()=>mutate(s=>{if(s.turn!==uid||s.phase!=='roll')return;const [i,a,n]=dice;s.dice=dice;if(a==='DIV'){if(s.prices[i]>=100)Object.values(s.players).forEach(p=>p.cash=round(p.cash+p.shares[i]*n/100))}else{const v=s.prices[i]+(a==='UP'?n:-n);if(v>=200){s.prices[i]=100;Object.values(s.players).forEach(p=>p.shares[i]*=2)}else if(v<=0){s.prices[i]=100;Object.values(s.players).forEach(p=>{p.shares[i]=0;if(p.lastBuy)delete p.lastBuy[i]})}else s.prices[i]=v}return advance(s)}))};
+window.multiRoll=()=>{if(!active()||room.state.phase!=='roll')return;const dice=randomRoll();act(()=>mutate(s=>{if(s.turn!==uid||s.phase!=='roll'||!canRoll(s))return;const [i,a,n]=dice;s.dice=dice;if(a==='DIV'){if(s.prices[i]>=100)Object.values(s.players).forEach(p=>p.cash=round(p.cash+p.shares[i]*n/100))}else{const v=s.prices[i]+(a==='UP'?n:-n);if(v>=200){s.prices[i]=100;Object.values(s.players).forEach(p=>p.shares[i]*=2)}else if(v<=0){s.prices[i]=100;Object.values(s.players).forEach(p=>{p.shares[i]=0;if(p.lastBuy)delete p.lastBuy[i]})}else s.prices[i]=v}return advance(s)}))};
 window.multiCanTrade=canTrade;
 const params=new URLSearchParams(location.search),kind=params.get('multi');el('join-code').value=params.get('code')||'';el('join-code').hidden=kind!=='join';el('entry-submit').textContent=kind==='create'?'Create Game':'Join Game';if(!dialog.open)dialog.showModal();dialog.addEventListener('cancel',e=>e.preventDefault());el('entry-submit').disabled=true;
 try{if(await connect()){el('entry-submit').disabled=false;el('entry-submit').onclick=()=>act(async()=>{if(kind==='create')await create();else if(kind==='join')await join();else await showGames()});if(kind==='resume'||kind==='games')await showGames();if(kind==='room'){const c=normalize(params.get('code')||'');if(!/^[A-F0-9]{16}$/.test(c))throw Error('Invalid room code');await attach(c)}}}catch(e){message('Unable to open multiplayer: '+e.message)}
