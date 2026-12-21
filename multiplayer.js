@@ -56,7 +56,7 @@ else if(mode!=='buy'&&f!==null)q=Math.min(q,g.s[f]);extra=0;refresh();if(changed
 async function attach(c){code=c;history.replaceState(null,'',location.pathname+'?multi=room&code='+encodeURIComponent(c));if(unsub)unsub();el('entry').hidden=true;el('lobby').hidden=false;let saved=false;unsub=onValue(roomRef(),snap=>{
   const previous = room;
   room = snap.val();
-  if(!room){updateTurnTitle();message('Room not found');return}
+  if(!room){updateTurnIndicator();message('Room not found');return}
   // Votes belong to the room, but do not change the board or the trade being edited.
   if (room.state.status === 'playing' && room.state.players?.[uid] &&
       previous?.state.version === room.state.version && !first) {
@@ -158,17 +158,27 @@ readyButton.onclick = () => {
 
 const desktop = matchMedia('(hover: hover) and (pointer: fine)');
 const originalTitle = document.title;
-function updateTurnTitle() {
+const tabIcon = document.createElement('link');
+tabIcon.rel = 'icon';
+tabIcon.type = 'image/svg+xml';
+function updateTurnIndicator() {
   const state = room?.state;
   const playing = desktop.matches && state?.status === 'playing' && state.players?.[uid];
   const myTurn = playing && connected && state.turn === uid && state.phase === 'roll' && canRoll(state);
-  document.title = playing ? (myTurn ? '🔵 Stock Ticker' : 'Stock Ticker') : originalTitle;
+  document.title = playing ? 'Stock Ticker' : originalTitle;
+  if (!playing) {
+    tabIcon.remove();
+    return;
+  }
+  const icon = myTurn ? 'turn-icon.svg' : 'icon.svg';
+  if (tabIcon.getAttribute('href') !== icon) tabIcon.href = icon;
+  if (!tabIcon.isConnected) document.head.append(tabIcon);
 }
-desktop.addEventListener('change', updateTurnTitle);
+desktop.addEventListener('change', updateTurnIndicator);
 el('reset').textContent = 'New Game';
 
 function renderVotes(state) {
-  updateTurnTitle();
+  updateTurnIndicator();
   const request = currentRequest();
   const waiting = request && approved(request,uid);
   const askShare = state.setup && shareVote(uid) === undefined;
