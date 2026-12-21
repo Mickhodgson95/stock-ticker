@@ -213,14 +213,6 @@ if(mode==='trade'){
   h+=step('Cash to use',money(a.used),'e',extra===0||!a.valid,!a.valid||a.count>=a.max,'Max',false,tradeButton);
 }} updateTradeControls($('panel'),h,update);if(multiplayer&&!window.multiCanTrade?.()){const e=document.querySelector('[data-act="execute"]');if(e)e.disabled=true}}function refresh(){holdings();header();panel();drawBoard();showDice(g.dice)}$('cash').addEventListener('input',e=>{g.c=round(positive(e.target.value));extra=0;header();panel()});$('holdings').addEventListener('input',e=>{let x=e.target;if(x.dataset.s!==undefined){g.s[+x.dataset.s]=Math.floor(positive(x.value));if(+x.dataset.s===f&&mode!=='buy')q=g.s[f]}else if(x.dataset.p!==undefined){g.p[+x.dataset.p]=positive(x.value)}else return;extra=0;header();panel()});enableTradeAmountEntry($('panel'),'#qty');
 enableTradeRepeat($('panel'));
-if (multiplayer) {
-  const desktop = matchMedia('(hover: hover) and (pointer: fine)');
-  const updateResetLabel = () => {
-    $('reset').textContent = desktop.matches ? 'Aaron' : 'New game';
-  };
-  desktop.addEventListener('change', updateResetLabel);
-  updateResetLabel();
-}
 const tradeToggle = $('trade-toggle');
 tradeToggle.addEventListener('click', () => {
   const expanded = tradeToggle.getAttribute('aria-expanded') !== 'true';
