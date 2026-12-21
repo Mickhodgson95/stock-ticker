@@ -170,7 +170,7 @@ function updateTurnIndicator() {
     tabIcon.remove();
     return;
   }
-  const icon = myTurn ? 'turn-icon.svg' : 'icon.svg';
+  const icon = myTurn ? 'turn-icon.svg?v=56' : 'icon.svg';
   if (tabIcon.getAttribute('href') !== icon) tabIcon.href = icon;
   if (!tabIcon.isConnected) document.head.append(tabIcon);
 }
